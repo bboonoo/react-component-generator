@@ -26,4 +26,42 @@ describe('PromptInput', () => {
     render(<PromptInput onGenerate={vi.fn()} isLoading={true} />);
     expect(screen.getByRole('button', { name: '생성 중...' })).toBeDisabled();
   });
+
+  describe('글자 수 제한', () => {
+    const pasteInto = async (text: string) => {
+      const user = userEvent.setup();
+      await user.click(screen.getByRole('textbox'));
+      await user.paste(text);
+      return user;
+    };
+
+    it('입력한 글자 수를 최대 길이와 함께 보여준다', async () => {
+      render(<PromptInput onGenerate={vi.fn()} isLoading={false} />);
+      await pasteInto('abc');
+      expect(screen.getByText('3 / 500')).toBeInTheDocument();
+    });
+
+    it('500자까지는 에러 없이 생성할 수 있다', async () => {
+      render(<PromptInput onGenerate={vi.fn()} isLoading={false} />);
+      await pasteInto('가'.repeat(500));
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: '컴포넌트 생성' })).toBeEnabled();
+    });
+
+    it('500자를 넘으면 에러 메시지를 보여주고 생성 버튼을 비활성화한다', async () => {
+      render(<PromptInput onGenerate={vi.fn()} isLoading={false} />);
+      await pasteInto('가'.repeat(501));
+      expect(screen.getByRole('alert')).toHaveTextContent('500자 이하');
+      expect(screen.getByRole('textbox')).toBeInvalid();
+      expect(screen.getByRole('button', { name: '컴포넌트 생성' })).toBeDisabled();
+    });
+
+    it('500자를 넘으면 Ctrl+Enter로도 생성되지 않는다', async () => {
+      const onGenerate = vi.fn();
+      render(<PromptInput onGenerate={onGenerate} isLoading={false} />);
+      const user = await pasteInto('가'.repeat(501));
+      await user.keyboard('{Control>}{Enter}{/Control}');
+      expect(onGenerate).not.toHaveBeenCalled();
+    });
+  });
 });

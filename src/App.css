@@ -294,6 +294,40 @@
   align-items: end;
 }
 
+.prompt-field {
+  min-width: 0;
+}
+
+.prompt-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  margin-top: 6px;
+  font-family: var(--font-small);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.prompt-error {
+  color: var(--danger);
+}
+
+.prompt-counter {
+  margin-left: auto;
+  color: var(--ink-soft);
+  white-space: nowrap;
+}
+
+.prompt-counter--over {
+  color: var(--danger);
+}
+
+.prompt-textarea[aria-invalid='true'] {
+  outline: 2px solid var(--danger);
+  outline-offset: 0;
+}
+
 .prompt-textarea {
   min-height: 140px;
   padding: 14px 16px;
