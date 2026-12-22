@@ -28,6 +28,7 @@ Stack: React 19, TypeScript, Vite, Bun(API 프록시), react-live, Vitest + Test
 
 - API 키는 서버 밖으로 내보내지 않는다. `/api/config`는 키 존재 여부(boolean)만 반환한다 (`server/index.ts:148-156`). 키 값을 응답, 로그, 에러 메시지에 넣지 않는다. Google 호출은 키가 URL 쿼리에 붙으므로(`server/index.ts:99`) 요청 URL을 로그/에러에 출력하지 않는다.
 - `.env`는 커밋하지 않는다 (`.gitignore`, `.worktreeinclude`에 등록됨).
+- **민감 파일 접근 차단:** `.env`, `.env.*`, credential/secret이 이름에 들어간 파일, `*.pem`, `*.key`, SSH 키, `~/.aws`, `~/.ssh` 등 보안 위험 파일은 읽기·수정·출력(`cat`, `Get-Content`, `grep` 등)·환경변수 덤프(`printenv`, `$env:`)를 하지 않는다. 이 차단은 `.claude/settings.json`의 `permissions.deny`로 강제된다. 거부되면 우회(다른 명령, 다른 경로, 인코딩 등)하지 말고 사용자에게 필요한 값만 직접 알려 달라고 요청한다. 새 종류의 민감 파일이 생기면 `permissions.deny`와 이 항목을 함께 갱신한다.
 
 ### 팀 고유 규칙 (코드 근거)
 
@@ -44,6 +45,7 @@ Stack: React 19, TypeScript, Vite, Bun(API 프록시), react-live, Vitest + Test
 
 - Do: UI 문구와 주석은 한국어로 작성한다 (기존 코드 전체가 한국어).
 - Do: 스타일은 `src/App.css`의 CSS 변수(토큰)와 기존 클래스를 재사용한다. CSS 프레임워크를 추가하지 않는다.
+- Do: 코드를 생성/수정하는 작업을 마치면 완료 보고 전에 `evaluator` 서브 에이전트(`.claude/agents/evaluator.md`)를 호출한다. 변경된 파일 경로와 작업 의도를 전달하고, 지적된 치명/중요 항목은 수정한 뒤 다시 평가받는다. 평가 결과를 임의로 무시하지 않는다.
 - Don't: 서버 쪽에서 생성 코드를 직접 실행하거나 평가하지 않는다. 실행은 브라우저의 react-live 샌드박스 범위에서만 한다.
 
 ## Standards & References
