@@ -1,5 +1,13 @@
 import { stripCodeFences, ensureRenderCall } from './generator';
 import { withModelFallback } from './fallback';
+import {
+  extractAnthropicChunk,
+  extractGoogleChunk,
+  createNdjsonStream,
+  type StreamChunk,
+} from './stream';
+import { parseGenerateRequest, type Provider } from './request';
+import { isAllowedOrigin } from './cors';
 
 // 우선순위 순서. 앞 모델이 실패하면 다음 모델로 폴백한다.
 const GOOGLE_MODELS = ['gemini-3.1-flash-lite', 'gemini-3.5-flash'];
@@ -54,7 +62,6 @@ const CORS_HEADERS = {
   'Access-Control-Allow-Headers': 'Content-Type',
 };
 
-type Provider = 'anthropic' | 'google';
 
 const ENV_KEYS: Record<Provider, string | undefined> = {
   anthropic: process.env.ANTHROPIC_API_KEY,
@@ -135,9 +142,123 @@ async function callGoogle(prompt: string, apiKey: string): Promise<string> {
   return withModelFallback(GOOGLE_MODELS, (model) => callGoogleModel(prompt, apiKey, model));
 }
 
+// 스트리밍: 업스트림 연결만 먼저 열고(여기서 상태 코드 에러를 던진다), 본문은 청크 단위로 읽는다.
+async function openAnthropicStream(prompt: string, apiKey: string): Promise<Response> {
+  const response = await fetch('https://api.anthropic.com/v1/messages', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-api-key': apiKey,
+      'anthropic-version': '2023-06-01',
+    },
+    body: JSON.stringify({
+      model: 'claude-haiku-4-5-20251001',
+      max_tokens: 4096,
+      stream: true,
+      system: SYSTEM_PROMPT,
+      messages: [{ role: 'user', content: prompt }],
+    }),
+  });
+
+  if (!response.ok) {
+    throw new Error(`Claude API error: ${response.status}`);
+  }
+  return response;
+}
+
+async function openGoogleStreamModel(prompt: string, apiKey: string, model: string): Promise<Response> {
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:streamGenerateContent?alt=sse&key=${apiKey}`;
+
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      system_instruction: { parts: [{ text: SYSTEM_PROMPT }] },
+      contents: [{ role: 'user', parts: [{ text: prompt }] }],
+      generationConfig: { maxOutputTokens: 8192 },
+    }),
+  });
+
+  if (!response.ok) {
+    throw new Error(`Gemini API error: ${response.status}`);
+  }
+  return response;
+}
+
+// 모델 폴백은 연결을 여는 단계에만 적용된다 (스트림이 시작된 뒤에는 폴백하지 않는다).
+function openGoogleStream(prompt: string, apiKey: string): Promise<Response> {
+  return withModelFallback(GOOGLE_MODELS, (model) => openGoogleStreamModel(prompt, apiKey, model));
+}
+
+// 스트림 변환 로직은 테스트 가능한 순수 함수(server/stream.ts의 createNdjsonStream)에 있다.
+function toNdjsonResponse(
+  upstream: Response,
+  extract: (payload: string) => StreamChunk | null,
+): Response {
+  const body = createNdjsonStream(
+    upstream.body as ReadableStream<Uint8Array>,
+    extract,
+    (full) => ensureRenderCall(stripCodeFences(full)),
+  );
+
+  return new Response(body, {
+    headers: { ...CORS_HEADERS, 'Content-Type': 'application/x-ndjson; charset=utf-8', 'Cache-Control': 'no-cache' },
+  });
+}
+
+// 요청 본문을 검증하고 사용할 API 키를 결정한다. 실패하면 바로 돌려줄 400 응답을 담아 반환한다.
+async function readGenerateRequest(
+  req: Request,
+): Promise<{ response: Response } | { prompt: string; provider: Provider; key: string }> {
+  const parsed = parseGenerateRequest(await req.json().catch(() => null));
+  if (!parsed.ok) {
+    return { response: Response.json({ error: parsed.error }, { status: 400, headers: CORS_HEADERS }) };
+  }
+
+  const { prompt, apiKey, provider } = parsed.value;
+  const key = resolveApiKey(provider, apiKey);
+  if (!key) {
+    return {
+      response: Response.json(
+        { error: `API key is required. Set ${provider === 'anthropic' ? 'ANTHROPIC_API_KEY' : 'GOOGLE_API_KEY'} in .env or enter it manually.` },
+        { status: 400, headers: CORS_HEADERS }
+      ),
+    };
+  }
+  return { prompt, provider, key };
+}
+
+function errorResponse(err: unknown): Response {
+  const message = err instanceof Error ? err.message : 'Unknown error';
+
+  if (message.includes('503')) {
+    return Response.json(
+      { error: 'API 서버가 일시적으로 과부하 상태입니다. 잠시 후 다시 시도해주세요.' },
+      { status: 503, headers: CORS_HEADERS }
+    );
+  }
+
+  if (message.includes('429')) {
+    return Response.json(
+      { error: '요청이 너무 많습니다. 잠시 후 다시 시도해주세요.' },
+      { status: 429, headers: CORS_HEADERS }
+    );
+  }
+
+  return Response.json({ error: message }, { status: 500, headers: CORS_HEADERS });
+}
+
 const server = Bun.serve({
   port: 3002,
   async fetch(req) {
+    // 외부 사이트가 서버 .env 키로 생성 요청을 보내지 못하도록 허용되지 않은 Origin은 거부한다.
+    if (!isAllowedOrigin(req.headers.get('origin'))) {
+      return Response.json(
+        { error: '허용되지 않은 접속 주소입니다. http://localhost 로 접속해주세요.' },
+        { status: 403, headers: CORS_HEADERS }
+      );
+    }
+
     if (req.method === 'OPTIONS') {
       return new Response(null, { headers: CORS_HEADERS });
     }
@@ -156,59 +277,28 @@ const server = Bun.serve({
       );
     }
 
-    if (req.method === 'POST' && url.pathname === '/api/generate') {
+    if (req.method === 'POST' && (url.pathname === '/api/generate' || url.pathname === '/api/generate/stream')) {
       try {
-        const { prompt, apiKey, provider = 'anthropic' } = (await req.json()) as {
-          prompt: string;
-          apiKey?: string;
-          provider?: Provider;
-        };
+        const request = await readGenerateRequest(req);
+        if ('response' in request) return request.response;
+        const { prompt, provider, key } = request;
 
-        const resolvedKey = resolveApiKey(provider, apiKey);
-
-        if (!resolvedKey) {
-          return Response.json(
-            { error: `API key is required. Set ${provider === 'anthropic' ? 'ANTHROPIC_API_KEY' : 'GOOGLE_API_KEY'} in .env or enter it manually.` },
-            { status: 400, headers: CORS_HEADERS }
-          );
-        }
-
-        if (!prompt) {
-          return Response.json(
-            { error: 'Prompt is required' },
-            { status: 400, headers: CORS_HEADERS }
-          );
+        if (url.pathname === '/api/generate/stream') {
+          return provider === 'google'
+            ? toNdjsonResponse(await openGoogleStream(prompt, key), extractGoogleChunk)
+            : toNdjsonResponse(await openAnthropicStream(prompt, key), extractAnthropicChunk);
         }
 
         const text =
           provider === 'google'
-            ? await callGoogle(prompt, resolvedKey)
-            : await callAnthropic(prompt, resolvedKey);
+            ? await callGoogle(prompt, key)
+            : await callAnthropic(prompt, key);
 
         const code = ensureRenderCall(stripCodeFences(text));
 
         return Response.json({ code }, { headers: CORS_HEADERS });
       } catch (err) {
-        const message = err instanceof Error ? err.message : 'Unknown error';
-
-        if (message.includes('503')) {
-          return Response.json(
-            { error: 'API 서버가 일시적으로 과부하 상태입니다. 잠시 후 다시 시도해주세요.' },
-            { status: 503, headers: CORS_HEADERS }
-          );
-        }
-
-        if (message.includes('429')) {
-          return Response.json(
-            { error: '요청이 너무 많습니다. 잠시 후 다시 시도해주세요.' },
-            { status: 429, headers: CORS_HEADERS }
-          );
-        }
-
-        return Response.json(
-          { error: message },
-          { status: 500, headers: CORS_HEADERS }
-        );
+        return errorResponse(err);
       }
     }
 

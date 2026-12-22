@@ -1,6 +1,7 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { PromptInput } from './components/PromptInput';
 import { ComponentCard } from './components/ComponentCard';
+import { StreamingCard } from './components/StreamingCard';
 import { useComponentGenerator } from './hooks/useComponentGenerator';
 import { usePersistentState } from './hooks/usePersistentState';
 import { addToHistory } from './utils/promptHistory';
@@ -30,7 +31,7 @@ function App() {
     anthropic: false,
     google: false,
   });
-  const { components, isLoading, error, generate, removeComponent, clearAll } =
+  const { components, isLoading, error, streamingCode, generate, removeComponent, clearAll } =
     useComponentGenerator();
 
   useEffect(() => {
@@ -42,14 +43,18 @@ function App() {
 
   const hasEnvKey = envKeys[provider];
 
-  const handleGenerate = (prompt: string) => {
-    if (!apiKey.trim() && !hasEnvKey) {
-      alert(`${PROVIDER_CONFIG[provider].label} API 키를 입력하거나 .env에 설정해주세요.`);
-      return;
-    }
-    setPromptHistory((prev) => addToHistory(prev, prompt));
-    generate(prompt, apiKey || undefined, provider);
-  };
+  // memo된 ComponentCard가 스트리밍 중 불필요하게 리렌더되지 않도록 참조를 안정화한다.
+  const handleGenerate = useCallback(
+    (prompt: string) => {
+      if (!apiKey.trim() && !hasEnvKey) {
+        alert(`${PROVIDER_CONFIG[provider].label} API 키를 입력하거나 .env에 설정해주세요.`);
+        return;
+      }
+      setPromptHistory((prev) => addToHistory(prev, prompt));
+      generate(prompt, apiKey || undefined, provider);
+    },
+    [apiKey, hasEnvKey, provider, setPromptHistory, generate],
+  );
 
   const handleProviderChange = (newProvider: Provider) => {
     setProvider(newProvider);
@@ -146,7 +151,7 @@ function App() {
       )}
 
       <section className="results-section">
-        {components.length > 0 && (
+        {(components.length > 0 || streamingCode !== null) && (
           <div className="results-header">
             <h2>생성된 컴포넌트</h2>
             <button className="btn-clear" onClick={clearAll}>
@@ -175,21 +180,8 @@ function App() {
           </div>
         )}
 
-        {isLoading && (
-          <div className="window loading-card" role="status">
-            <div className="titlebar">
-              <span>처리 중</span>
-            </div>
-            <div className="window-body">
-              <p>컴포넌트를 생성하고 있습니다...</p>
-              <div className="loading-bar" aria-hidden="true">
-                <div className="loading-bar-fill" />
-              </div>
-            </div>
-          </div>
-        )}
-
         <div className="results-grid">
+          {streamingCode !== null && <StreamingCard code={streamingCode} />}
           {components.map((component) => (
             <ComponentCard
               key={component.id}
