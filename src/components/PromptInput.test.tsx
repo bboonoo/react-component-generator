@@ -27,6 +27,43 @@ describe('PromptInput', () => {
     expect(screen.getByRole('button', { name: '생성 중...' })).toBeDisabled();
   });
 
+  describe('프롬프트 히스토리', () => {
+    it('히스토리가 비어 있으면 최근 프롬프트 영역을 숨긴다', () => {
+      render(<PromptInput onGenerate={vi.fn()} isLoading={false} history={[]} />);
+      expect(screen.queryByText('최근 프롬프트')).not.toBeInTheDocument();
+    });
+
+    it('히스토리 항목을 보여주고 클릭하면 입력창에 채운다', async () => {
+      const user = userEvent.setup();
+      render(
+        <PromptInput
+          onGenerate={vi.fn()}
+          isLoading={false}
+          history={['프로필 카드 만들어줘', '로그인 폼']}
+        />,
+      );
+
+      await user.click(screen.getByRole('button', { name: '로그인 폼' }));
+      expect(screen.getByRole('textbox')).toHaveValue('로그인 폼');
+    });
+
+    it('기록 삭제 버튼을 누르면 onClearHistory가 호출된다', async () => {
+      const onClearHistory = vi.fn();
+      const user = userEvent.setup();
+      render(
+        <PromptInput
+          onGenerate={vi.fn()}
+          isLoading={false}
+          history={['a']}
+          onClearHistory={onClearHistory}
+        />,
+      );
+
+      await user.click(screen.getByRole('button', { name: '기록 삭제' }));
+      expect(onClearHistory).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('글자 수 제한', () => {
     const pasteInto = async (text: string) => {
       const user = userEvent.setup();

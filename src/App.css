@@ -372,6 +372,64 @@
   gap: 8px;
 }
 
+.prompt-history {
+  margin-top: 20px;
+}
+
+.prompt-history-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 6px;
+}
+
+.prompt-history-header .examples-label {
+  margin-bottom: 0;
+}
+
+.btn-clear-history {
+  min-height: 26px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 0;
+  background: var(--chrome);
+  color: var(--ink);
+  cursor: pointer;
+  font-family: var(--font-small);
+  font-size: 12px;
+  box-shadow: var(--bevel-out);
+}
+
+.btn-clear-history:hover {
+  color: var(--danger);
+}
+
+.btn-clear-history:active {
+  box-shadow: var(--bevel-in);
+}
+
+.btn-clear-history:focus-visible {
+  outline: 2px dotted var(--ink);
+  outline-offset: -5px;
+}
+
+.prompt-history-list {
+  display: grid;
+  gap: 6px;
+  max-height: 188px;
+  padding: 6px;
+  overflow-y: auto;
+  list-style: none;
+  background: var(--field);
+  box-shadow: var(--bevel-in);
+}
+
+.prompt-history-list .example-chip {
+  width: 100%;
+  min-height: 0;
+  padding: 6px 10px;
+}
+
 .prompt-examples {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
