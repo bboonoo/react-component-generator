@@ -8,13 +8,16 @@ Bun 런타임 API 프록시. 프론트(`src/`)의 `/api/generate`, `/api/config`
 
 - 런타임은 Bun (`Bun.serve`, `process.env`). Node `http`나 Express를 도입하지 않는다.
 - 외부 호출은 전역 `fetch`만 사용한다 (공식 SDK 미사용, `server/index.ts:69,101`). 의존성을 추가하지 않는다.
-- 모든 응답(OPTIONS, 정상, 에러, 404 포함)에 `CORS_HEADERS`를 넘긴다 (`server/index.ts:141-218`). 새 `Response`를 추가할 때 누락하지 않는다.
+- 모든 응답(OPTIONS, 정상, 에러, 404, 403 포함)에 `CORS_HEADERS`를 넘긴다. 새 `Response`를 추가할 때 누락하지 않는다.
+- 로컬 개발 서버라 `fetch` 최상단에서 `isAllowedOrigin`(`server/cors.ts`)으로 localhost 계열이 아닌 Origin을 403 처리한다. LAN 주소 등으로 접속해야 하면 이 정규식을 함께 수정한다.
+- 스트리밍(`/api/generate/stream`)은 NDJSON(`delta`/`done`/`error`)을 내려보낸다. 변환 로직은 `server/stream.ts`의 `createNdjsonStream`(reader 직접 보유, cancel 전파)에 있고 `StreamEvent` 타입은 클라이언트(`src/hooks/useComponentGenerator.ts`)에도 중복 정의돼 있으니 함께 수정한다.
 
 ## Implementation Patterns
 
 - 응답 형식: 성공 `{ code }`, 실패 `{ error }` + 상태 코드. 클라이언트가 `data.error`를 그대로 화면에 표시한다 (`src/hooks/useComponentGenerator.ts:31-33`).
 - 새 Provider 추가 시 함께 수정할 곳:
-  - `server/index.ts`의 `Provider` 타입(57), `ENV_KEYS`(59), `/api/config`의 `envKeys`(150), 호출 분기(183)
+  - `server/request.ts`의 `PROVIDERS`(빠지면 새 provider가 `Invalid provider`로 거부된다)
+  - `server/index.ts`의 `ENV_KEYS`, `/api/config`의 `envKeys`, `/api/generate`·`/api/generate/stream` 호출 분기(`openXxxStream`, `callXxx`), `extractXxxChunk`(`server/stream.ts`)
   - `src/types/index.ts`의 `Provider`, `src/App.tsx`의 `PROVIDER_CONFIG`(8)와 `envKeys` 초기 상태(17)
 - Google 모델 우선순위는 `GOOGLE_MODELS` 배열 순서다 (`server/index.ts:5`). 폴백 로직 자체는 `withModelFallback`에 있고 모델 ID만 배열에서 관리한다.
 - 시스템 프롬프트(`SYSTEM_PROMPT`)를 수정하면 `generator.ts`의 후처리 가정(코드펜스 없음, `render()` 호출 포함)과 충돌하지 않는지 확인한다.
