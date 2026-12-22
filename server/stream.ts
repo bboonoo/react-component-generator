@@ -60,11 +60,19 @@ export function extractAnthropicChunk(payload: string): StreamChunk | null {
 
 export function extractGoogleChunk(payload: string): StreamChunk | null {
   const data = parseJson(payload) as {
+    error?: { message?: string };
+    promptFeedback?: { blockReason?: string };
     candidates?: Array<{
       content?: { parts?: Array<{ text?: string }> };
       finishReason?: string;
     }>;
   } | null;
+  if (data?.error) {
+    return { text: '', error: data.error.message ?? 'Gemini 스트림 오류' };
+  }
+  if (data?.promptFeedback?.blockReason) {
+    return { text: '', error: `요청이 차단되었습니다 (${data.promptFeedback.blockReason})` };
+  }
   const candidate = data?.candidates?.[0];
   if (!candidate) return null;
   const text = candidate.content?.parts?.map((part) => part.text ?? '').join('') ?? '';
@@ -73,4 +81,78 @@ export function extractGoogleChunk(payload: string): StreamChunk | null {
 
 export function encodeEvent(event: StreamEvent): string {
   return `${JSON.stringify(event)}\n`;
+}
+
+const TRUNCATED_MESSAGE = '생성된 코드가 너무 길어 잘렸습니다. 더 간단한 컴포넌트를 요청해주세요.';
+
+/**
+ * 업스트림 SSE 본문을 클라이언트용 NDJSON 이벤트 스트림으로 변환한다.
+ * reader를 직접 잡고 cancel()에서 reader.cancel()을 호출해, 클라이언트가 끊으면 업스트림도 중단된다.
+ * 업스트림 에러 객체에는 요청 URL(키 포함)이 담길 수 있어 throw된 에러는 고정 문구로만 전달한다.
+ */
+export function createNdjsonStream(
+  body: ReadableStream<Uint8Array>,
+  extract: (payload: string) => StreamChunk | null,
+  finalize: (full: string) => string,
+): ReadableStream<Uint8Array> {
+  const encoder = new TextEncoder();
+  const decoder = new TextDecoder();
+  const reader = body.getReader();
+  const parser = createSseParser();
+  let full = '';
+  let truncated = false;
+  let upstreamError: string | null = null;
+
+  // 페이로드를 처리해 delta 이벤트 문자열을 돌려준다
+  const consume = (payloads: string[]): string => {
+    let out = '';
+    for (const payload of payloads) {
+      const chunk = extract(payload);
+      if (!chunk) continue;
+      if (chunk.error) upstreamError = chunk.error;
+      if (chunk.truncated) truncated = true;
+      if (chunk.text) {
+        full += chunk.text;
+        out += encodeEvent({ type: 'delta', text: chunk.text });
+      }
+    }
+    return out;
+  };
+
+  const finalEvent = (): string => {
+    if (upstreamError) return encodeEvent({ type: 'error', error: `생성 중 오류가 발생했습니다: ${upstreamError}` });
+    if (truncated) return encodeEvent({ type: 'error', error: TRUNCATED_MESSAGE });
+    return encodeEvent({ type: 'done', code: finalize(full) });
+  };
+
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        // 출력이 생기거나 끝날 때까지 업스트림을 읽는다 (출력 없이 pull이 끝나면 스트림이 멈출 수 있다)
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) {
+            // 개행 없이 끝난 마지막 줄과 디코더 잔여 바이트를 비운다
+            const tail = consume(parser.feed(decoder.decode() + '\n'));
+            controller.enqueue(encoder.encode(tail + finalEvent()));
+            controller.close();
+            return;
+          }
+          const out = consume(parser.feed(decoder.decode(value, { stream: true })));
+          if (out) {
+            controller.enqueue(encoder.encode(out));
+            return;
+          }
+        }
+      } catch {
+        controller.enqueue(
+          encoder.encode(encodeEvent({ type: 'error', error: '스트림 수신 중 오류가 발생했습니다. 다시 시도해주세요.' })),
+        );
+        controller.close();
+      }
+    },
+    cancel(reason) {
+      return reader.cancel(reason);
+    },
+  });
 }

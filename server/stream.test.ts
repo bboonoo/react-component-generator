@@ -4,6 +4,7 @@ import {
   extractAnthropicChunk,
   extractGoogleChunk,
   encodeEvent,
+  createNdjsonStream,
 } from './stream'
 
 describe('createSseParser', () => {
@@ -89,3 +90,107 @@ describe('encodeEvent', () => {
     expect(encodeEvent({ type: 'delta', text: '가' })).toBe('{"type":"delta","text":"가"}\n')
   })
 })
+
+describe('extractGoogleChunk 이상 신호', () => {
+  it('error 페이로드를 에러로 전달한다', () => {
+    const payload = JSON.stringify({ error: { message: 'quota exceeded' } });
+    expect(extractGoogleChunk(payload)).toEqual({ text: '', error: 'quota exceeded' });
+  });
+
+  it('안전 필터 차단(promptFeedback.blockReason)을 에러로 전달한다', () => {
+    const payload = JSON.stringify({ promptFeedback: { blockReason: 'SAFETY' } });
+    expect(extractGoogleChunk(payload)?.error).toContain('SAFETY');
+  });
+});
+
+describe('createNdjsonStream', () => {
+  const encoder = new TextEncoder();
+  const finalize = (code: string) => `final:${code}`;
+  const delta = (text: string) => `data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text }] } }] })}\n\n`;
+  const extract = extractGoogleChunk;
+
+  function sourceOf(chunks: Array<string | Uint8Array>, opts: { onCancel?: () => void; failAfter?: boolean } = {}) {
+    let i = 0;
+    return new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (i < chunks.length) {
+          const c = chunks[i++];
+          controller.enqueue(typeof c === 'string' ? encoder.encode(c) : c);
+        } else if (opts.failAfter) {
+          controller.error(new Error('https://x?key=SECRET'));
+        } else {
+          controller.close();
+        }
+      },
+      cancel: opts.onCancel,
+    });
+  }
+
+  async function collect(stream: ReadableStream<Uint8Array>) {
+    const text = await new Response(stream).text();
+    return text.split('\n').filter(Boolean).map((line) => JSON.parse(line));
+  }
+
+  it('텍스트 청크마다 delta를 내고 끝에 finalize한 done을 낸다', async () => {
+    const events = await collect(createNdjsonStream(sourceOf([delta('a'), delta('b')]), extract, finalize));
+    expect(events).toEqual([
+      { type: 'delta', text: 'a' },
+      { type: 'delta', text: 'b' },
+      { type: 'done', code: 'final:ab' },
+    ]);
+  });
+
+  it('청크 경계에서 쪼개진 멀티바이트 문자를 온전히 복원한다', async () => {
+    const bytes = encoder.encode(delta('가'));
+    const cut = bytes.indexOf(0xea) + 1; // '가'의 첫 바이트 뒤에서 자른다
+    const events = await collect(
+      createNdjsonStream(sourceOf([bytes.slice(0, cut), bytes.slice(cut)]), extract, finalize),
+    );
+    expect(events).toEqual([
+      { type: 'delta', text: '가' },
+      { type: 'done', code: 'final:가' },
+    ]);
+  });
+
+  it('업스트림 에러가 잘림보다 우선하고 done을 내지 않는다', async () => {
+    const both = `data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: 'x' }] }, finishReason: 'MAX_TOKENS' }] })}\n\ndata: ${JSON.stringify({ error: { message: 'boom' } })}\n\n`;
+    const events = await collect(createNdjsonStream(sourceOf([both]), extract, finalize));
+    const last = events[events.length - 1];
+    expect(last.type).toBe('error');
+    expect(last.error).toContain('boom');
+    expect(events.some((e) => e.type === 'done')).toBe(false);
+  });
+
+  it('잘림(truncated)이면 error를 내고 done을 내지 않는다', async () => {
+    const chunk = `data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: 'x' }] }, finishReason: 'MAX_TOKENS' }] })}\n\n`;
+    const events = await collect(createNdjsonStream(sourceOf([chunk]), extract, finalize));
+    expect(events.at(-1)).toEqual({ type: 'error', error: '생성된 코드가 너무 길어 잘렸습니다. 더 간단한 컴포넌트를 요청해주세요.' });
+    expect(events.some((e) => e.type === 'done')).toBe(false);
+  });
+
+  it('개행 없이 끝난 마지막 이벤트도 처리한다', async () => {
+    const lastLine = `data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text: 'x' }] }, finishReason: 'MAX_TOKENS' }] })}`;
+    const events = await collect(createNdjsonStream(sourceOf([lastLine]), extract, finalize));
+    expect(events.at(-1)?.type).toBe('error');
+  });
+
+  it('업스트림이 throw하면 내부 메시지를 숨기고 고정 문구 error를 낸다', async () => {
+    const events = await collect(createNdjsonStream(sourceOf([delta('a')], { failAfter: true }), extract, finalize));
+    const last = events.at(-1);
+    expect(last.type).toBe('error');
+    expect(JSON.stringify(last)).not.toContain('SECRET');
+  });
+
+  it('출력 스트림을 cancel하면 업스트림도 cancel한다', async () => {
+    let cancelled = false;
+    const stream = createNdjsonStream(
+      sourceOf([delta('a'), delta('b')], { onCancel: () => { cancelled = true; } }),
+      extract,
+      finalize,
+    );
+    const reader = stream.getReader();
+    await reader.read();
+    await reader.cancel();
+    expect(cancelled).toBe(true);
+  });
+});
