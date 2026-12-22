@@ -1,0 +1,65 @@
+/* Galmuri 픽셀 폰트: 사용하는 3종만 선언 */
+@font-face {
+  font-family: Galmuri11;
+  src: url('galmuri/dist/Galmuri11.woff2') format('woff2');
+  font-display: swap;
+}
+
+@font-face {
+  font-family: Galmuri14;
+  src: url('galmuri/dist/Galmuri14.woff2') format('woff2');
+  font-display: swap;
+}
+
+@font-face {
+  font-family: GalmuriMono11;
+  src: url('galmuri/dist/GalmuriMono11.woff2') format('woff2');
+  font-display: swap;
+}
+
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+:root {
+  color-scheme: light;
+  font-synthesis: none;
+  text-rendering: auto;
+
+  --font-ui: Galmuri14, Galmuri11, 'Malgun Gothic', sans-serif;
+  --font-small: Galmuri11, Galmuri14, 'Malgun Gothic', sans-serif;
+  --font-mono: GalmuriMono11, Galmuri11, Consolas, monospace;
+}
+
+body {
+  min-height: 100vh;
+  font-family: var(--font-ui);
+  font-size: 14px;
+  line-height: 1.6;
+  color: #15131f;
+  /* 바탕화면: 청록색 + 2px 디더링 */
+  background-color: #2f7d79;
+  background-image:
+    linear-gradient(45deg, rgba(0, 0, 0, 0.09) 25%, transparent 25%, transparent 75%, rgba(0, 0, 0, 0.09) 75%),
+    linear-gradient(45deg, rgba(0, 0, 0, 0.09) 25%, transparent 25%, transparent 75%, rgba(0, 0, 0, 0.09) 75%);
+  background-size: 4px 4px;
+  background-position: 0 0, 2px 2px;
+}
+
+button,
+input,
+select,
+textarea {
+  font: inherit;
+}
+
+button {
+  -webkit-tap-highlight-color: transparent;
+}
+
+::selection {
+  background: #1b1464;
+  color: #ffffff;
+}
